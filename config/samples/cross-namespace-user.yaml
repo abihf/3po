@@ -1,0 +1,16 @@
+# Opt-in: team-a is listed in allowedUserNamespaces on the proxy/egress ProxyServer.
+apiVersion: 3proxy.labhf.dev/v1alpha1
+kind: ProxyUser
+metadata:
+  name: ci-runner
+  namespace: team-a
+spec:
+  serverRef:
+    name: egress
+    namespace: proxy
+  username: ci-runner
+  secretName: ci-runner-proxy
+  allow:
+    - targets: ["git.example.test", "*.packages.example.test"]
+      ports: ["443"]
+      operations: ["HTTP_CONNECT"]

@@ -1,0 +1,20 @@
+# Explicit any-target grant: "*" means any destination, including private and cluster-internal addresses.
+# Use only for trusted namespaces. Plain HTTP on port 80 and HTTPS CONNECT on port 443 to any target.
+apiVersion: 3proxy.labhf.dev/v1alpha1
+kind: ProxyUser
+metadata:
+  name: any-target-example
+  namespace: team-a
+spec:
+  serverRef:
+    name: egress
+    namespace: proxy
+  username: any-target-example
+  secretName: any-target-example-proxy
+  allow:
+    - targets: ["*"]
+      ports: ["80"]
+      operations: ["HTTP"]
+    - targets: ["*"]
+      ports: ["443"]
+      operations: ["HTTP_CONNECT"]

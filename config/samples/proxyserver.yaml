@@ -1,0 +1,18 @@
+apiVersion: 3proxy.labhf.dev/v1alpha1
+kind: ProxyServer
+metadata:
+  name: egress
+  namespace: proxy
+spec:
+  # Placeholder: use your cluster DNS ClusterIP or an internal resolver IPv4 address (see README).
+  nserver:
+    - 192.0.2.53
+  port: 8888
+  maxconn: 32
+  nscache: 65536
+  logformat: "G%Y-%m-%dT%H:%M:%SZ proxy_user=%U client=%C destination=%n:%q result=%E bytes_in=%I bytes_out=%O"
+  # Fixed offset for timePeriods; UTC by default. It never shifts for daylight saving.
+  timezone: UTC
+  # Namespaces other than "proxy" whose ProxyUsers may use this server.
+  allowedUserNamespaces:
+    - team-a

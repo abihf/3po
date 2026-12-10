@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: 3po-controller-manager
+  namespace: 3po-system
+  labels:
+    app.kubernetes.io/name: 3po
+    app.kubernetes.io/component: manager
+spec:
+  replicas: 1
+  # Leader election is off, so two managers would both reconcile. Recreate stops the old one before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: 3po
+      app.kubernetes.io/component: manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: 3po
+        app.kubernetes.io/component: manager
+    spec:
+      serviceAccountName: 3po-controller-manager
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: 3po:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - --metrics-bind-address=0
+            - --health-probe-bind-address=:8081
+            - --leader-elect=false
+            - --cluster-domain=cluster.local
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

@@ -1,0 +1,21 @@
+# Same-namespace users need no allowedUserNamespaces entry.
+apiVersion: 3proxy.labhf.dev/v1alpha1
+kind: ProxyUser
+metadata:
+  name: batch-job
+  namespace: proxy
+spec:
+  serverRef:
+    name: egress
+  username: batch-job
+  secretName: batch-job-proxy
+  allow:
+    # Subdomains of example.test on HTTPS CONNECT only, weekdays 09:00 to 17:00 (end exclusive) in the server offset.
+    - targets: ["*.example.test"]
+      ports: ["443"]
+      operations: ["HTTP_CONNECT"]
+      weekdays: ["1-5"]
+      timePeriods: ["09:00:00-17:00:00"]
+    # Operations omitted: HTTP forwarding and HTTPS CONNECT. Any rule that matches grants access.
+    - targets: ["api.example.test", "192.0.2.0/24"]
+      ports: ["80", "443", "8443-8445"]

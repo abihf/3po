@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - deployment.yaml
+# Override newName/newTag to use a registry image. No public image is published yet.
+images:
+  - name: 3po
+    newName: 3po
+    newTag: dev

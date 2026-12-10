@@ -1,0 +1,46 @@
+# Verbs match the direct client calls in internal/controller. There are no leases: leader election is off.
+# Secrets are read and written directly (no informer), so they need no watch.
+# The Secret rules are cluster-wide: user namespaces are dynamic, and list returns Secret content.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: 3po-manager
+  labels:
+    app.kubernetes.io/name: 3po
+rules:
+  - apiGroups: ["3proxy.labhf.dev"]
+    resources: ["proxyservers", "proxyusers"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["3proxy.labhf.dev"]
+    resources: ["proxyservers/status", "proxyusers/status"]
+    verbs: ["update"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create", "update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: 3po-manager
+  labels:
+    app.kubernetes.io/name: 3po
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: 3po-manager
+subjects:
+  - kind: ServiceAccount
+    name: 3po-controller-manager
+    namespace: 3po-system
