@@ -216,7 +216,9 @@ Known compatibility caveat: upstream 3proxy 1.0.5 can answer a plain HTTP reques
 
 ### Credential Secret
 
-The operator writes a Secret named `secretName` in the ProxyUser namespace. Its keys are `username`, `password`, and four proxy URLs (`http_proxy`, `https_proxy`, `HTTP_PROXY`, `HTTPS_PROXY`). Each URL is `http://` with a URL-encoded username and password, pointing at the ClusterIP Service. The password is generated once and kept across ordinary reconciles. It changes only if the Secret is deleted and recreated.
+The operator writes a client Secret named `secretName` in the ProxyUser namespace. Its keys are the four proxy URLs (`http_proxy`, `https_proxy`, `HTTP_PROXY`, `HTTPS_PROXY`). They are identical: each is `http://` with a URL-encoded username and password, pointing at the ClusterIP Service. The Secret has no standalone `username` or `password` keys. The password is generated once and kept across ordinary reconciles. An existing valid `http_proxy` URL preserves its password. A missing or malformed `http_proxy` URL causes a new password to be generated.
+
+This client Secret is separate from the server runtime revision Secrets in the ProxyServer namespace. Those keep 3proxy's internal `users <name>:CL:<password>` config, and this change does not alter them.
 
 Use it from a pod with `envFrom`:
 
@@ -226,7 +228,16 @@ envFrom:
       name: ci-runner-proxy
 ```
 
-`envFrom` also exports `username` and `password` as environment variables. To export only the proxy variables, list the four URL keys with `env` and `valueFrom.secretKeyRef`. Do not echo the environment (`env`, `printenv`, `set -x`) in CI logs, and do not log the proxy URL. Those values contain the password.
+Because the Secret holds only the four URL keys, `envFrom` exports only the proxy variables. Do not echo the environment (`env`, `printenv`, `set -x`) in CI logs, and do not log the proxy URL. Those values contain the password.
+
+### Upgrading from the six-key Secret
+
+Earlier releases also wrote `username` and `password` keys. On the next reconcile of an owned Secret, the operator removes those two keys and keeps the password from a valid `http_proxy` URL, so the password does not rotate. Host or port changes rewrite the URLs without rotating the password. A missing or invalid `http_proxy` URL grants nothing until the ProxyUser controller repairs it.
+
+- Running clients keep their current environment, including the old `username` and `password` variables, until they restart.
+- Workloads that reference `username` or `password` explicitly (for example with `secretKeyRef`) must switch to a URL key before you upgrade, because those keys vanish on reconcile. Otherwise the container fails to start when it next starts.
+- Workloads that use `envFrom` need no change.
+- Older operator releases expect a separate `password` key. If you roll back after the migration, they can rotate the credential. The release does not include a migration script or backward-compatible keys.
 
 If a client pod's `envFrom` (or `secretKeyRef`) names a Secret that does not exist yet, the container does not start until the Secret appears, unless the reference is marked `optional`.
 

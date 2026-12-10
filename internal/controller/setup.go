@@ -128,20 +128,33 @@ func newPassword() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// credentialData is the user's Secret content. The proxy URLs are URL-escaped and point at the in-cluster Service.
+// credentialData is the user's Secret content: the same URL-escaped proxy URL, pointing at the in-cluster Service,
+// under the four proxy environment variable names. The password lives only inside the URL.
 func credentialData(u *v1alpha1.ProxyUser, srv *v1alpha1.ProxyServer, password, clusterDomain string) map[string][]byte {
 	host := net.JoinHostPort(
 		fmt.Sprintf("%s.%s.svc.%s", runtimeName(srv.Name), srv.Namespace, clusterDomain),
 		strconv.Itoa(int(srv.Spec.Port)))
-	proxyURL := (&url.URL{Scheme: "http", User: url.UserPassword(u.Spec.Username, password), Host: host}).String()
+	proxyURL := []byte((&url.URL{Scheme: "http", User: url.UserPassword(u.Spec.Username, password), Host: host}).String())
 	return map[string][]byte{
-		"username":    []byte(u.Spec.Username),
-		"password":    []byte(password),
-		"http_proxy":  []byte(proxyURL),
-		"https_proxy": []byte(proxyURL),
-		"HTTP_PROXY":  []byte(proxyURL),
-		"HTTPS_PROXY": []byte(proxyURL),
+		"http_proxy":  proxyURL,
+		"https_proxy": proxyURL,
+		"HTTP_PROXY":  proxyURL,
+		"HTTPS_PROXY": proxyURL,
 	}
+}
+
+// proxyURLPassword returns the password of a canonical http_proxy URL issued for username. It reports false when
+// the URL is missing or unusable, and never returns or logs the raw URL or the parse error, which may contain it.
+func proxyURLPassword(raw []byte, username string) (string, bool) {
+	u, err := url.Parse(string(raw))
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User == nil || u.User.Username() != username {
+		return "", false
+	}
+	password, _ := u.User.Password()
+	if !passwordRe.MatchString(password) {
+		return "", false
+	}
+	return password, true
 }
 
 func cond(t string, ok bool, reason, msg string) metav1.Condition {

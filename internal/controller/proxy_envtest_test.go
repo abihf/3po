@@ -80,13 +80,17 @@ func TestProxyLifecycleEnvtest(t *testing.T) {
 	if owner := metav1.GetControllerOf(&cred); owner == nil || owner.Kind != "ProxyUser" || owner.UID != alice.UID {
 		t.Fatalf("alice-proxy is not controlled by the ProxyUser")
 	}
-	if len(cred.Data) != 6 || string(cred.Data["username"]) != "alice" {
-		t.Errorf("credential Secret has %d keys, username %q; want 6 keys for alice", len(cred.Data), cred.Data["username"])
+	if len(cred.Data) != 4 || cred.Data["username"] != nil || cred.Data["password"] != nil {
+		t.Errorf("credential Secret has %d keys; want only the four proxy URL keys", len(cred.Data))
 	}
-	pw := string(cred.Data["password"])
+	pw, ok := proxyURLPassword(cred.Data["http_proxy"], "alice")
+	if !ok {
+		t.Fatalf("http_proxy does not carry a valid alice password")
+	}
+	// The error is dropped on purpose: url.Parse errors quote the raw URL, which holds the password.
 	u, err := url.Parse(string(cred.Data["http_proxy"]))
 	if err != nil || u.Scheme != "http" || u.Host != "proxy-edge.proxy.svc.cluster.local:3128" || u.User.Username() != "alice" {
-		t.Errorf("http_proxy is not an alice URL on the in-cluster Service (err %v)", err)
+		t.Errorf("http_proxy is not an alice URL on the in-cluster Service")
 	}
 	for _, k := range []string{"https_proxy", "HTTP_PROXY", "HTTPS_PROXY"} {
 		if string(cred.Data[k]) != string(cred.Data["http_proxy"]) {
@@ -119,14 +123,15 @@ func TestProxyLifecycleEnvtest(t *testing.T) {
 		return nil
 	})
 	mustGet(t, c, nsServer, "alice-proxy", &cred)
-	if string(cred.Data["password"]) != pw {
+	if got, _ := proxyURLPassword(cred.Data["http_proxy"], "alice"); got != pw {
 		t.Errorf("credential password changed after a rule edit")
 	}
 
 	// Foreign Secret: a pre-existing unowned Secret with the requested name is never adopted.
+	foreignURL := "http://bob:" + strings.Repeat("F", 32) + "@elsewhere.example:3128"
 	mustCreate(t, c, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "bob-proxy", Namespace: nsServer},
-		Data:       map[string][]byte{"password": []byte("not-ours")},
+		Data:       map[string][]byte{"http_proxy": []byte(foreignURL)},
 	})
 	mustCreate(t, c, newUser("bob", nsServer, "bob-proxy", v1alpha1.ProxyUserAllow{Targets: []string{"*"}, Ports: []string{"*"}}))
 	eventually(t, "bob SecretConflict", func() error {
@@ -134,7 +139,7 @@ func TestProxyLifecycleEnvtest(t *testing.T) {
 	})
 	var foreign corev1.Secret
 	mustGet(t, c, nsServer, "bob-proxy", &foreign)
-	if len(foreign.OwnerReferences) != 0 || string(foreign.Data["password"]) != "not-ours" {
+	if len(foreign.OwnerReferences) != 0 || string(foreign.Data["http_proxy"]) != foreignURL || len(foreign.Data) != 1 {
 		t.Errorf("foreign Secret was modified")
 	}
 
@@ -154,7 +159,10 @@ func TestProxyLifecycleEnvtest(t *testing.T) {
 	eventually(t, "carol credential after opt-in", func() error {
 		return c.Get(ctx, client.ObjectKey{Namespace: nsTeam, Name: "carol-proxy"}, &cs)
 	})
-	carolPW := string(cs.Data["password"])
+	carolPW, ok := proxyURLPassword(cs.Data["http_proxy"], "carol")
+	if !ok {
+		t.Fatalf("carol's http_proxy does not carry a valid password")
+	}
 	rev3, _ := waitRevision(t, c, rev2, func(cfg string) error {
 		if userPassword(cfg, "carol") != carolPW || !hasLine(cfg, "allow carol * example.test 443 HTTP,HTTPS * *") {
 			return fmt.Errorf("config lacks carol's issued line")
@@ -199,6 +207,60 @@ func TestProxyLifecycleEnvtest(t *testing.T) {
 		}
 		return nil
 	})
+
+	// Migration: a legacy six-key Secret becomes four URL keys on a policy-neutral reconcile. The legacy password
+	// differs on purpose, so the canonical URL password must win. The ProxyUser has no Secret watch, so a
+	// ProxyServer generation bump (a glob matching no namespace) is what triggers the reconcile.
+	var before corev1.Secret
+	mustGet(t, c, nsServer, "alice-proxy", &before)
+	beforeURL, beforeUID := string(before.Data["http_proxy"]), before.UID
+	eventually(t, "add legacy keys to alice-proxy", func() error {
+		var s corev1.Secret
+		if err := c.Get(ctx, client.ObjectKeyFromObject(&before), &s); err != nil {
+			return err
+		}
+		s.Data["username"] = []byte("alice")
+		s.Data["password"] = []byte(strings.Repeat("L", 32))
+		return c.Update(ctx, &s)
+	})
+	setGlobs(t, c, []string{"ghost-*"})
+	eventually(t, "alice-proxy migrated to four URL keys", func() error {
+		var s corev1.Secret
+		if err := c.Get(ctx, client.ObjectKeyFromObject(&before), &s); err != nil {
+			return err
+		}
+		if len(s.Data) != 4 || s.Data["username"] != nil || s.Data["password"] != nil {
+			return fmt.Errorf("alice-proxy has %d keys; standalone keys not removed yet", len(s.Data))
+		}
+		if string(s.Data["http_proxy"]) != beforeURL {
+			return fmt.Errorf("alice-proxy http_proxy changed during migration")
+		}
+		if s.UID != beforeUID {
+			return fmt.Errorf("alice-proxy was replaced during migration")
+		}
+		return nil
+	})
+	eventually(t, "ProxyServer observes the policy-neutral edit", func() error {
+		var s v1alpha1.ProxyServer
+		if err := c.Get(ctx, client.ObjectKey{Namespace: nsServer, Name: serverName}, &s); err != nil {
+			return err
+		}
+		if s.Status.ObservedGeneration != s.Generation {
+			return fmt.Errorf("generation %d not observed yet", s.Generation)
+		}
+		return nil
+	})
+	revNow, cfgNow, err := currentRevision(c)
+	if err != nil || revNow != current {
+		t.Errorf("runtime revision after a policy-neutral reconcile: %s (err %v), want %s", revNow, err, current)
+	}
+	mustGet(t, c, nsServer, "alice-proxy", &before)
+	if got, _ := proxyURLPassword(before.Data["http_proxy"], "alice"); got != pw || userPassword(cfgNow, "alice") != pw {
+		t.Errorf("alice's password changed during migration")
+	}
+	if before.UID != beforeUID {
+		t.Errorf("alice-proxy UID changed during migration")
+	}
 
 	// Schema immutability: username cannot be renamed on an existing ProxyUser.
 	var renamed v1alpha1.ProxyUser

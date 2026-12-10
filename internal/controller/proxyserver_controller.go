@@ -201,8 +201,8 @@ func (r *ProxyServerReconciler) password(ctx context.Context, u *v1alpha1.ProxyU
 	if !controlledBy(&s, u) {
 		return "", "credential not owned by ProxyUser"
 	}
-	password := string(s.Data["password"])
-	if !passwordRe.MatchString(password) {
+	password, ok := proxyURLPassword(s.Data["http_proxy"], u.Spec.Username)
+	if !ok {
 		return "", "credential invalid"
 	}
 	return password, ""

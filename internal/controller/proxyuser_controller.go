@@ -96,12 +96,12 @@ func (r *ProxyUserReconciler) issue(ctx context.Context, u *v1alpha1.ProxyUser) 
 		found = false
 	}
 
-	// Keep a valid password stable across reconciles; generate one only when it is missing or malformed.
-	password := ""
-	if found && passwordRe.Match(s.Data["password"]) {
-		password = string(s.Data["password"])
+	// Keep a valid password from the URL stable across reconciles; generate one only when it is missing or malformed.
+	password, ok := "", false
+	if found {
+		password, ok = proxyURLPassword(s.Data["http_proxy"], u.Spec.Username)
 	}
-	if password == "" {
+	if !ok {
 		if password, err = newPassword(); err != nil {
 			return metav1.Condition{}, err
 		}
