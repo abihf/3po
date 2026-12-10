@@ -1,0 +1,7 @@
+apiVersion: v2
+name: chart
+description: 3po operator for managing 3proxy ProxyServer and ProxyUser resources
+type: application
+# CI overrides version and appVersion with the release tag (X.Y.Z).
+version: 0.1.0
+appVersion: "0.1.0"

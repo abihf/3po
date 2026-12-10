@@ -5,9 +5,63 @@ A Kubernetes operator that runs namespaced [3proxy](https://github.com/3proxy/3p
 - `ProxyServer` owns one proxy Deployment (one pod), a ClusterIP Service, and immutable runtime config Secrets in its namespace.
 - `ProxyUser` owns a generated credential Secret in its own namespace and declares the destinations that user may reach.
 
-No public image is published yet. There is no Helm chart, webhook, reload sidecar, SOCKS listener, or raw 3proxy config.
+There is no webhook, reload sidecar, SOCKS listener, or raw 3proxy config.
 
-## Build and install
+## Releases
+
+Pushing a `vX.Y.Z` tag publishes two artifacts for that version (`X.Y.Z` without the `v`):
+
+- Image `ghcr.io/abihf/3po/operator:X.Y.Z` (linux/amd64).
+- Helm chart `oci://ghcr.io/abihf/3po/chart` at version `X.Y.Z`. Its default image is the operator image from the same release.
+
+There is no `latest` tag, and branch or PR builds are not published. Until a release is published, use the local build below. Package visibility is managed in GitHub's package settings; see [Private packages](#private-packages).
+
+## Install
+
+Run one operator installation per cluster. Helm and Kustomize are alternatives: both create the `3po-system` namespace and the cluster-scoped RBAC named `3po-manager`, so uninstall one before using the other.
+
+Replace `X.Y.Z` with a released version before use.
+
+### Install with Helm
+
+Requirements: Helm 3.8 or later (OCI support), `kubectl`, and cluster access.
+
+```sh
+helm install 3po oci://ghcr.io/abihf/3po/chart --version X.Y.Z \
+  --namespace 3po-system --create-namespace
+```
+
+Helm installs the CRDs from the chart's `crds/` directory on a fresh install.
+
+To upgrade, apply the CRDs for the target version, and run the upgrade only if that succeeds. `--force-conflicts` lets server-side apply take over fields set by an earlier `kubectl apply` (for example from the Kustomize path).
+
+```sh
+helm show crds oci://ghcr.io/abihf/3po/chart --version X.Y.Z | kubectl apply --server-side --force-conflicts -f - && \
+helm upgrade 3po oci://ghcr.io/abihf/3po/chart --version X.Y.Z --namespace 3po-system
+```
+
+Helm does not update CRDs on upgrade. Apply them explicitly whenever the schema changed; reapplying an unchanged CRD is harmless.
+
+Pass your install-time overrides to `helm upgrade` again: repeat the same `-f` values files and `--set` flags, plus any new ones. This includes `imagePullSecrets` and `clusterDomain`.
+
+Uninstall with `helm uninstall 3po --namespace 3po-system`. This leaves the CRDs, and any `ProxyServer` and `ProxyUser` objects, in place. Removing the CRDs deletes every `ProxyServer` and `ProxyUser` in the cluster, so do it only on purpose:
+
+```sh
+helm show crds oci://ghcr.io/abihf/3po/chart --version X.Y.Z | kubectl delete -f -
+```
+
+Chart values you may set with `--set` or `-f values.yaml`:
+
+| Value | Default | Notes |
+| --- | --- | --- |
+| `image.repository` | `ghcr.io/abihf/3po/operator` | |
+| `image.tag` | empty (chart `appVersion`) | Set only to run a different image tag. |
+| `image.pullPolicy` | `IfNotPresent` | |
+| `imagePullSecrets` | `[]` | List of `- name: <secret>` entries in the release namespace. See [Private packages](#private-packages). |
+| `clusterDomain` | `cluster.local` | DNS domain used in client proxy URLs. Change it if your cluster uses another domain. |
+| `resources` | 10m CPU request, 64Mi request, 256Mi memory limit | |
+
+### Install with Kustomize (local build)
 
 Requirements: Docker, `kubectl` (with kustomize built in), and cluster access.
 
@@ -21,6 +75,8 @@ kubectl apply -f config/crd/                       # CRDs first
 kubectl apply -k config/default                    # namespace 3po-system, RBAC, manager
 ```
 
+To upgrade, rerun `kubectl apply -f config/crd/` before `kubectl apply -k config/default`. Plain `kubectl apply` updates existing CRDs, so it is also the way to change a schema.
+
 The manager image uses `imagePullPolicy: IfNotPresent`. After you rebuild and reload a local `3po:dev` tag, restart the manager so it runs the new image:
 
 ```sh
@@ -28,7 +84,7 @@ kubectl -n 3po-system rollout restart deployment/3po-controller-manager
 kubectl -n 3po-system rollout status deployment/3po-controller-manager
 ```
 
-To use a registry image, change `images:` in `config/manager/kustomization.yaml` (`newName`, `newTag`). The manager is a single replica with `Recreate` and leader election off, so two managers never reconcile at once during an image change. Do not raise `replicas` without enabling leader election, which also needs a Lease RBAC rule.
+To use a registry image, change `images:` in `config/manager/kustomization.yaml` (`newName`, `newTag`). For a release, set `newName: ghcr.io/abihf/3po/operator` and `newTag: X.Y.Z`. Kustomize has no pull secret setting, so for a private image attach one to the ServiceAccount as described in [Private packages](#private-packages). The manager is a single replica with `Recreate` and leader election off, so two managers never reconcile at once during an image change. Do not raise `replicas` without enabling leader election, which also needs a Lease RBAC rule.
 
 Manager flags (set in `config/manager/deployment.yaml`): `--metrics-bind-address=0` (metrics off), `--health-probe-bind-address=:8081`, `--leader-elect=false`, `--cluster-domain=cluster.local` (the DNS domain used in client proxy URLs; change it if your cluster uses another domain).
 
@@ -37,6 +93,41 @@ Samples (replace every placeholder before use):
 ```sh
 kubectl apply -k config/samples
 ```
+
+## Private packages
+
+If the image or chart is private, authenticate before you pull. Use a GitHub token with the `read:packages` scope. The prompts below read the token silently, so it does not appear on screen or in shell history.
+
+```sh
+read -r -p "GitHub username: " GHCR_USER
+read -r -s -p "GitHub token (read:packages): " GHCR_TOKEN; echo
+
+# Chart access for helm (stored for later helm commands on this machine).
+echo "$GHCR_TOKEN" | helm registry login ghcr.io --username "$GHCR_USER" --password-stdin
+
+kubectl create namespace 3po-system
+kubectl -n 3po-system create secret docker-registry ghcr-pull \
+  --docker-server=ghcr.io --docker-username="$GHCR_USER" --docker-password="$GHCR_TOKEN"
+```
+
+With Helm, pass the Secret name through `imagePullSecrets` (note the `name:` key):
+
+```sh
+helm install 3po oci://ghcr.io/abihf/3po/chart --version X.Y.Z \
+  --namespace 3po-system --set 'imagePullSecrets[0].name=ghcr-pull'
+```
+
+Repeat the same `--set` on every `helm upgrade`, as described in [Install with Helm](#install-with-helm).
+
+With Kustomize, attach the Secret to the manager ServiceAccount after `kubectl apply -k config/default`:
+
+```sh
+kubectl -n 3po-system patch serviceaccount 3po-controller-manager \
+  -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
+kubectl -n 3po-system rollout restart deployment/3po-controller-manager
+```
+
+GHCR package visibility is set in the package settings, not by the release workflow. If a package denies the release workflow access, grant the repository write access there.
 
 ## Choosing `nserver`
 

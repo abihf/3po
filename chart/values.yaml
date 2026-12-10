@@ -1,0 +1,20 @@
+# Operator image. An empty tag uses .Chart.AppVersion, the image published by the same release.
+image:
+  repository: ghcr.io/abihf/3po/operator
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Existing Secrets in the release namespace used to pull a private image. Each entry is an object:
+#   imagePullSecrets:
+#     - name: ghcr-pull
+imagePullSecrets: []
+
+# Cluster DNS domain used when building proxy URLs.
+clusterDomain: cluster.local
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
